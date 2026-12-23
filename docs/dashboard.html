@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Strata LLM — Мониторинг и Стоимость</title>
+<style>
+  :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --green: #4ade80; --amber: #fbbf24; }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+  body { background: var(--bg); color: var(--text); padding: 24px; max-width: 1200px; margin: 0 auto; }
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; flex-wrap: wrap; gap: 12px; }
+  h1 { font-size: 1.4rem; font-weight: 700; }
+  .badge { padding: 6px 12px; border-radius: 999px; font-size: 0.85rem; font-weight: 600; background: #1e293b; border: 1px solid #334155; }
+  .badge.active { background: rgba(74, 222, 128, 0.15); color: var(--green); border-color: var(--green); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 20px; }
+  .card { background: var(--card); padding: 18px; border-radius: 12px; border: 1px solid #334155; }
+  .card .label { color: var(--muted); font-size: 0.85rem; margin-bottom: 6px; }
+  .card .val { font-size: 1.65rem; font-weight: 700; }
+  .card .sub { color: var(--muted); font-size: 0.8rem; margin-top: 4px; }
+  h2 { font-size: 1.05rem; margin: 20px 0 12px; color: var(--muted); }
+  .table-wrap { background: var(--card); border-radius: 12px; border: 1px solid #334155; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+  th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid #334155; }
+  th { color: var(--muted); font-weight: 600; background: rgba(15, 23, 42, 0.4); }
+  tr:last-child td { border-bottom: none; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .green { color: var(--green); }
+  .amber { color: var(--amber); }
+  .blue { color: var(--accent); }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Strata LLM — Счётчик потребления</h1>
+    <div>
+      <span class="badge">GPU: 48 Вт</span>
+      <span class="badge active">Готов к работе</span>
+    </div>
+  </header>
+
+  <h2>Текущий запуск (с момента старта скрипта)</h2>
+  <div class="grid">
+    <div class="card">
+      <div class="label">Свет (текущий запуск)</div>
+      <div class="val green">0.5433 ₽</div>
+      <div class="sub">Расход: 0.075719 кВт·ч</div>
+    </div>
+    <div class="card">
+      <div class="label">Токены в рублях (текущий)</div>
+      <div class="val amber">1011.5576 ₽</div>
+      <div class="sub">Запросов: 162</div>
+    </div>
+    <div class="card">
+      <div class="label">Токенов за запуск</div>
+      <div class="val blue">20 084 692</div>
+      <div class="sub">20 011 462 вх / 73 230 исх</div>
+    </div>
+    <div class="card">
+      <div class="label">Мощность GPU сейчас</div>
+      <div class="val">48.1 Вт</div>
+      <div class="sub">Обновление каждую 1 сек</div>
+    </div>
+  </div>
+
+  <h2>За всё время (прошлые запуски + текущий)</h2>
+  <div class="grid">
+    <div class="card">
+      <div class="label">Свет (всего)</div>
+      <div class="val green">1.1295 ₽</div>
+      <div class="sub">Расход: 0.11800 кВт·ч</div>
+    </div>
+    <div class="card">
+      <div class="label">Токены в рублях (всего)</div>
+      <div class="val amber">1572.4795 ₽</div>
+      <div class="sub">Запросов: 295</div>
+    </div>
+    <div class="card">
+      <div class="label">Всего токенов</div>
+      <div class="val blue">31 125 885</div>
+      <div class="sub">30 964 033 вх / 161 852 исх</div>
+    </div>
+    <div class="card">
+      <div class="label">Только прошлые запуски</div>
+      <div class="val">0.5862 ₽</div>
+      <div class="sub">Токены: 560.9219 ₽ · Запр: 133</div>
+    </div>
+  </div>
+
+  <h2>Расходы по устройствам в сети (IP за всё время)</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>IP-адрес ПК</th><th class="num">Запросов</th><th class="num">Токенов</th><th class="num">Свет (₽)</th><th class="num">Токены (₽)</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><b>192.168.1.1</b></td><td class="num">295</td><td class="num">31 125 885</td><td class="num green">1.1295 ₽</td><td class="num amber">1572.4795 ₽</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Последние запросы (в реальном времени)</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>#</th><th>Время</th><th>IP клиента</th><th class="num">Время</th><th class="num">GPU (Вт)</th><th class="num">Токены (вх/исх)</th><th class="num">Свет (₽)</th><th class="num">Токены (₽)</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>#295</td><td>22:18:19</td><td>192.168.1.1</td><td class="num">13.59 с</td><td class="num">179.8 Вт</td><td class="num">6028 / 602</td><td class="num green">0.0065 ₽</td><td class="num amber">0.3917 ₽</td></tr>
+        <tr><td>#294</td><td>22:18:05</td><td>192.168.1.1</td><td class="num">3.86 с</td><td class="num">145.8 Вт</td><td class="num">1213 / 137</td><td class="num green">0.0015 ₽</td><td class="num amber">0.0812 ₽</td></tr>
+        <tr><td>#293</td><td>22:17:55</td><td>192.168.1.1</td><td class="num">13.71 с</td><td class="num">196.7 Вт</td><td class="num">9869 / 415</td><td class="num green">0.0071 ₽</td><td class="num amber">0.5557 ₽</td></tr>
+        <tr><td>#292</td><td>22:17:34</td><td>192.168.1.1</td><td class="num">12.45 с</td><td class="num">173.0 Вт</td><td class="num">7166 / 443</td><td class="num green">0.0057 ₽</td><td class="num amber">0.4248 ₽</td></tr>
+        <tr><td>#291</td><td>22:17:18</td><td>192.168.1.1</td><td class="num">9.09 с</td><td class="num">139.8 Вт</td><td class="num">20098 / 535</td><td class="num green">0.0033 ₽</td><td class="num amber">10.1293 ₽</td></tr>
+        <tr><td>#290</td><td>22:17:09</td><td>192.168.1.1</td><td class="num">5.86 с</td><td class="num">131.2 Вт</td><td class="num">20049 / 314</td><td class="num green">0.0020 ₽</td><td class="num amber">10.0795 ₽</td></tr>
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>
