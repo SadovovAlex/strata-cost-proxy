@@ -6,7 +6,7 @@ import subprocess
 import time
 from collections import deque
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import httpx
 import uvicorn
@@ -46,9 +46,23 @@ state = {
     "active_requests": 0,
     "all_time": make_empty_stats(),  # История + текущий запуск
     "session": make_empty_stats(),   # Только текущий запуск
+    "by_day": {},
     "by_ip": {},
     "recent": deque(maxlen=25),
 }
+
+
+def update_day_stat(date_str: str, in_tok: int, out_tok: int, kwh: float, p_cost: float, t_cost: float):
+    if not date_str:
+        return
+    day_stat = state["by_day"].setdefault(
+        date_str, {"requests": 0, "tokens": 0, "kwh": 0.0, "power_cost": 0.0, "token_cost": 0.0}
+    )
+    day_stat["requests"] += 1
+    day_stat["tokens"] += in_tok + out_tok
+    day_stat["kwh"] += kwh
+    day_stat["power_cost"] += p_cost
+    day_stat["token_cost"] += t_cost
 
 
 def load_history():
@@ -75,6 +89,13 @@ def load_history():
                 state["all_time"]["power_cost"] += p_cost
                 state["all_time"]["token_cost"] += t_cost
 
+                raw_time = row.get("Время", "").strip()
+                if " " in raw_time:
+                    date_part, short_time = raw_time.split(" ", 1)
+                    update_day_stat(date_part, in_tok, out_tok, kwh, p_cost, t_cost)
+                else:
+                    short_time = raw_time
+
                 ip_stat = state["by_ip"].setdefault(
                     ip, {"requests": 0, "tokens": 0, "power_cost": 0.0, "token_cost": 0.0}
                 )
@@ -83,8 +104,6 @@ def load_history():
                 ip_stat["power_cost"] += p_cost
                 ip_stat["token_cost"] += t_cost
 
-                raw_time = row.get("Время", "")
-                short_time = raw_time.split(" ")[-1] if " " in raw_time else raw_time
                 state["recent"].appendleft({
                     "id": state["all_time"]["requests"],
                     "time": short_time,
@@ -139,11 +158,20 @@ async def monitor_power(stop_event: asyncio.Event, samples: list):
             pass
 
 
+def format_tokens_console(n: int) -> str:
+    """Форматирует токены для вывода в консоль."""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M"
+    return str(n)
+
+
 def record_stats(client_ip: str, elapsed_sec: float, avg_watts: float, in_tok: int, out_tok: int):
     kwh = (avg_watts / 1000.0) * (elapsed_sec / 3600.0)
     power_cost = kwh * ELECTRICITY_RATE_PER_KWH
     token_cost = (in_tok / 1_000_000 * TOKEN_PRICE_IN_1M) + (out_tok / 1_000_000 * TOKEN_PRICE_OUT_1M)
-    now_str = datetime.now().strftime("%H:%M:%S")
+    now = datetime.now()
+    now_str = now.strftime("%H:%M:%S")
+    date_str = now.strftime("%Y-%m-%d")
 
     for bucket in (state["all_time"], state["session"]):
         bucket["requests"] += 1
@@ -152,6 +180,8 @@ def record_stats(client_ip: str, elapsed_sec: float, avg_watts: float, in_tok: i
         bucket["kwh"] += kwh
         bucket["power_cost"] += power_cost
         bucket["token_cost"] += token_cost
+
+    update_day_stat(date_str, in_tok, out_tok, kwh, power_cost, token_cost)
 
     ip_stat = state["by_ip"].setdefault(
         client_ip, {"requests": 0, "tokens": 0, "power_cost": 0.0, "token_cost": 0.0}
@@ -176,8 +206,8 @@ def record_stats(client_ip: str, elapsed_sec: float, avg_watts: float, in_tok: i
 
     print(
         f"[{now_str} | {client_ip}] #{req_id} | {elapsed_sec:.2f}с | "
-        f"{avg_watts:.1f} Вт | {in_tok}+{out_tok} ток. | "
-        f"Свет: {power_cost:.4f} ₽ | Токены: {token_cost:.4f} ₽"
+        f"{avg_watts:.1f} Вт | {format_tokens_console(in_tok)}+{format_tokens_console(out_tok)} ток. | "
+        f"Свет: {power_cost:.2f} ₽ | Токены: {token_cost:.2f} ₽"
     )
 
     file_exists = os.path.isfile(LOG_FILE)
@@ -189,10 +219,37 @@ def record_stats(client_ip: str, elapsed_sec: float, avg_watts: float, in_tok: i
                 "Расход_кВтч", "Вх_токены", "Исх_токены", "Цена_света_руб", "Цена_токенов_руб"
             ])
         writer.writerow([
-            datetime.now().strftime("%Y-%m-%d %H:%M:%S"), client_ip,
+            now.strftime("%Y-%m-%d %H:%M:%S"), client_ip,
             round(elapsed_sec, 2), round(avg_watts, 1), round(kwh, 6),
             in_tok, out_tok, round(power_cost, 4), round(token_cost, 4)
         ])
+
+
+def get_last_7_days_stats() -> list:
+    """Возвращает список статистики по дням за последние 7 дней (включая сегодняшний)."""
+    weekdays = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+    today = datetime.now().date()
+    result = []
+    for i in range(7):
+        day = today - timedelta(days=i)
+        key = day.strftime("%Y-%m-%d")
+        st = state["by_day"].get(key, {"requests": 0, "tokens": 0, "kwh": 0.0, "power_cost": 0.0, "token_cost": 0.0})
+        if i == 0:
+            label = f"{day.strftime('%d.%m.%Y')} (Сегодня, {weekdays[day.weekday()]})"
+        elif i == 1:
+            label = f"{day.strftime('%d.%m.%Y')} (Вчера, {weekdays[day.weekday()]})"
+        else:
+            label = f"{day.strftime('%d.%m.%Y')} ({weekdays[day.weekday()]})"
+        result.append({
+            "date": key,
+            "label": label,
+            "requests": st["requests"],
+            "tokens": st["tokens"],
+            "kwh": st["kwh"],
+            "power_cost": st["power_cost"],
+            "token_cost": st["token_cost"],
+        })
+    return result
 
 
 DASHBOARD_HTML = """<!DOCTYPE html>
@@ -224,6 +281,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   .green { color: var(--green); }
   .amber { color: var(--amber); }
   .blue { color: var(--accent); }
+  .muted-row td { color: var(--muted); }
 </style>
 </head>
 <body>
@@ -239,12 +297,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div class="grid">
     <div class="card">
       <div class="label">Свет (текущий запуск)</div>
-      <div class="val green" id="ses-power-cost">0.0000 ₽</div>
+      <div class="val green" id="ses-power-cost">0.00 ₽</div>
       <div class="sub" id="ses-kwh-val">Расход: 0.00000 кВт·ч</div>
     </div>
     <div class="card">
       <div class="label">Токены в рублях (текущий)</div>
-      <div class="val amber" id="ses-token-cost">0.0000 ₽</div>
+      <div class="val amber" id="ses-token-cost">0.00 ₽</div>
       <div class="sub" id="ses-req-count">Запросов: 0</div>
     </div>
     <div class="card">
@@ -263,12 +321,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <div class="grid">
     <div class="card">
       <div class="label">Свет (всего)</div>
-      <div class="val green" id="all-power-cost">0.0000 ₽</div>
+      <div class="val green" id="all-power-cost">0.00 ₽</div>
       <div class="sub" id="all-kwh-val">Расход: 0.00000 кВт·ч</div>
     </div>
     <div class="card">
       <div class="label">Токены в рублях (всего)</div>
-      <div class="val amber" id="all-token-cost">0.0000 ₽</div>
+      <div class="val amber" id="all-token-cost">0.00 ₽</div>
       <div class="sub" id="all-req-count">Запросов: 0</div>
     </div>
     <div class="card">
@@ -278,9 +336,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
     <div class="card">
       <div class="label">Только прошлые запуски</div>
-      <div class="val" id="prev-power-cost">0.0000 ₽</div>
-      <div class="sub" id="prev-token-cost">Токены: 0.0000 ₽ · Запр: 0</div>
+      <div class="val" id="prev-power-cost">0.00 ₽</div>
+      <div class="sub" id="prev-token-cost">Токены: 0.00 ₽ · Запр: 0</div>
     </div>
+  </div>
+
+  <h2>Расходы по дням за неделю</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Дата</th><th class="num">Запросов</th><th class="num">Токенов</th><th class="num">Расход (кВт·ч)</th><th class="num">Свет (₽)</th><th class="num">Токены (₽)</th></tr>
+      </thead>
+      <tbody id="week-table"><tr><td colspan="6" style="color:#94a3b8">Загрузка данных...</td></tr></tbody>
+    </table>
   </div>
 
   <h2>Расходы по устройствам в сети (IP за всё время)</h2>
@@ -304,6 +372,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   </div>
 
 <script>
+function fmtTokens(n) {
+  if (n >= 1000000) {
+    return (n / 1000000).toFixed(2) + 'M';
+  }
+  return n.toLocaleString('ru-RU');
+}
+
+function fmtRub(val) {
+  return val.toFixed(2) + ' ₽';
+}
+
 async function updateStats() {
   try {
     const res = await fetch('/api/stats');
@@ -324,27 +403,40 @@ async function updateStats() {
     }
 
     // Текущий запуск
-    document.getElementById('ses-power-cost').textContent = s.power_cost.toFixed(4) + ' ₽';
+    document.getElementById('ses-power-cost').textContent = fmtRub(s.power_cost);
     document.getElementById('ses-kwh-val').textContent = 'Расход: ' + s.kwh.toFixed(5) + ' кВт·ч';
-    document.getElementById('ses-token-cost').textContent = s.token_cost.toFixed(4) + ' ₽';
+    document.getElementById('ses-token-cost').textContent = fmtRub(s.token_cost);
     document.getElementById('ses-req-count').textContent = 'Запросов: ' + s.requests;
-    document.getElementById('ses-total-tokens').textContent = (s.in_tokens + s.out_tokens).toLocaleString('ru-RU');
-    document.getElementById('ses-io-tokens').textContent = s.in_tokens.toLocaleString('ru-RU') + ' вх / ' + s.out_tokens.toLocaleString('ru-RU') + ' исх';
+    document.getElementById('ses-total-tokens').textContent = fmtTokens(s.in_tokens + s.out_tokens);
+    document.getElementById('ses-io-tokens').textContent = fmtTokens(s.in_tokens) + ' вх / ' + fmtTokens(s.out_tokens) + ' исх';
 
     // За всё время
-    document.getElementById('all-power-cost').textContent = a.power_cost.toFixed(4) + ' ₽';
+    document.getElementById('all-power-cost').textContent = fmtRub(a.power_cost);
     document.getElementById('all-kwh-val').textContent = 'Расход: ' + a.kwh.toFixed(5) + ' кВт·ч';
-    document.getElementById('all-token-cost').textContent = a.token_cost.toFixed(4) + ' ₽';
+    document.getElementById('all-token-cost').textContent = fmtRub(a.token_cost);
     document.getElementById('all-req-count').textContent = 'Запросов: ' + a.requests;
-    document.getElementById('all-total-tokens').textContent = (a.in_tokens + a.out_tokens).toLocaleString('ru-RU');
-    document.getElementById('all-io-tokens').textContent = a.in_tokens.toLocaleString('ru-RU') + ' вх / ' + a.out_tokens.toLocaleString('ru-RU') + ' исх';
+    document.getElementById('all-total-tokens').textContent = fmtTokens(a.in_tokens + a.out_tokens);
+    document.getElementById('all-io-tokens').textContent = fmtTokens(a.in_tokens) + ' вх / ' + fmtTokens(a.out_tokens) + ' исх';
 
     // Только прошлые запуски (разница между общим и текущим)
     const prevPower = Math.max(0, a.power_cost - s.power_cost);
     const prevToken = Math.max(0, a.token_cost - s.token_cost);
     const prevReq = Math.max(0, a.requests - s.requests);
-    document.getElementById('prev-power-cost').textContent = prevPower.toFixed(4) + ' ₽';
-    document.getElementById('prev-token-cost').textContent = `Токены: ${prevToken.toFixed(4)} ₽ · Запр: ${prevReq}`;
+    document.getElementById('prev-power-cost').textContent = fmtRub(prevPower);
+    document.getElementById('prev-token-cost').textContent = `Токены: ${fmtRub(prevToken)} · Запр: ${prevReq}`;
+
+    // Расходы по дням за неделю
+    if (d.last_7_days && d.last_7_days.length > 0) {
+      document.getElementById('week-table').innerHTML = d.last_7_days.map(day => `
+        <tr class="${day.requests === 0 ? 'muted-row' : ''}">
+          <td><b>${day.label}</b></td>
+          <td class="num">${day.requests}</td>
+          <td class="num">${fmtTokens(day.tokens)}</td>
+          <td class="num">${day.kwh.toFixed(5)}</td>
+          <td class="num ${day.requests > 0 ? 'green' : ''}">${fmtRub(day.power_cost)}</td>
+          <td class="num ${day.requests > 0 ? 'amber' : ''}">${fmtRub(day.token_cost)}</td>
+        </tr>`).join('');
+    }
 
     const ipEntries = Object.entries(d.by_ip);
     if (ipEntries.length > 0) {
@@ -352,9 +444,9 @@ async function updateStats() {
         <tr>
           <td><b>${ip}</b></td>
           <td class="num">${st.requests}</td>
-          <td class="num">${st.tokens.toLocaleString('ru-RU')}</td>
-          <td class="num green">${st.power_cost.toFixed(4)} ₽</td>
-          <td class="num amber">${st.token_cost.toFixed(4)} ₽</td>
+          <td class="num">${fmtTokens(st.tokens)}</td>
+          <td class="num green">${fmtRub(st.power_cost)}</td>
+          <td class="num amber">${fmtRub(st.token_cost)}</td>
         </tr>`).join('');
     }
 
@@ -366,9 +458,9 @@ async function updateStats() {
           <td>${r.ip}</td>
           <td class="num">${r.sec} с</td>
           <td class="num">${r.watts} Вт</td>
-          <td class="num">${r.in_tok} / ${r.out_tok}</td>
-          <td class="num green">${r.power_cost.toFixed(4)} ₽</td>
-          <td class="num amber">${r.token_cost.toFixed(4)} ₽</td>
+          <td class="num">${fmtTokens(r.in_tok)} / ${fmtTokens(r.out_tok)}</td>
+          <td class="num green">${fmtRub(r.power_cost)}</td>
+          <td class="num amber">${fmtRub(r.token_cost)}</td>
         </tr>`).join('');
     }
   } catch (e) {}
@@ -392,6 +484,7 @@ async def get_stats():
         "active_requests": state["active_requests"],
         "session": state["session"],
         "all_time": state["all_time"],
+        "last_7_days": get_last_7_days_stats(),
         "by_ip": state["by_ip"],
         "recent": list(state["recent"]),
     }
